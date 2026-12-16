@@ -43,6 +43,7 @@ class Settings(BaseSettings):
     worker_max_retries: int = 3
     worker_retry_base_seconds: int = 2
     worker_per_tenant_concurrency: int = 2
+    embedded_worker: bool = False
     ocr_confidence_threshold: float = 0.62
 
     retrieval_config_version: str = "hybrid-bm25-bge-small-v1"

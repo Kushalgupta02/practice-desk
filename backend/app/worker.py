@@ -107,10 +107,11 @@ def process_single_queue_payload(queue: JobQueue, payload: dict) -> None:
         queue.release_tenant_slot(firm_id)
 
 
-def run_worker_loop(poll_once: bool = False) -> None:
+def run_worker_loop(poll_once: bool = False, register_signals: bool = True) -> None:
     """Main blocking worker loop."""
-    signal.signal(signal.SIGINT, _handle_sig)
-    signal.signal(signal.SIGTERM, _handle_sig)
+    if register_signals:
+        signal.signal(signal.SIGINT, _handle_sig)
+        signal.signal(signal.SIGTERM, _handle_sig)
 
     init_db()
     queue = get_queue()
@@ -118,9 +119,13 @@ def run_worker_loop(poll_once: bool = False) -> None:
     log_event(logger, "info", "Practice Desk background worker started")
 
     while not _STOP:
-        payload = queue.pop_next(timeout_seconds=1)
-        if payload:
-            process_single_queue_payload(queue, payload)
+        try:
+            payload = queue.pop_next(timeout_seconds=1)
+            if payload:
+                process_single_queue_payload(queue, payload)
+        except Exception as exc:
+            log_event(logger, "error", "Worker loop error", error=str(exc))
+            time.sleep(1.0)
         if poll_once:
             break
 

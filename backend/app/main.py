@@ -1,6 +1,7 @@
 """Practice Desk FastAPI application entrypoint."""
 
 from contextlib import asynccontextmanager
+import threading
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -23,6 +24,16 @@ logger = get_logger("practicedesk.api")
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    settings = get_settings()
+    if settings.embedded_worker:
+        from app.seed import seed_demo_data
+        from app.worker import run_worker_loop
+
+        # Create demo firms/users synchronously (<0.3s), then import fixtures & start worker thread
+        seed_demo_data(import_fixtures=False)
+        threading.Thread(target=lambda: seed_demo_data(import_fixtures=True), daemon=True).start()
+        threading.Thread(target=lambda: run_worker_loop(register_signals=False), daemon=True).start()
+        log_event(logger, "info", "Embedded background worker and seed thread started")
     log_event(logger, "info", "Practice Desk API initialized")
     yield
 
