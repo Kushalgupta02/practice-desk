@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, ArrowLeft, Download, Eye, FileWarning } from "lucide-react";
-import { API_BASE, apiFetch, DocumentExtraction } from "@/lib/api";
+import { apiFetch, DocumentExtraction, getApiBase } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { EvidenceViewer, HighlightBox } from "@/components/EvidenceViewer";
 
@@ -53,7 +53,7 @@ export default function ExtractionInspectorPage() {
 
   const handleExportJson = async () => {
     if (!token || !data) return;
-    const res = await fetch(`${API_BASE}/documents/${docId}/export`, {
+    const res = await fetch(`${getApiBase()}/documents/${docId}/export`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!res.ok) return;

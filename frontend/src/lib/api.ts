@@ -1,5 +1,13 @@
 "use client";
 
+export function getApiBase(): string {
+  if (typeof document !== "undefined") {
+    const meta = document.querySelector('meta[name="pd-api-base"]')?.getAttribute("content");
+    if (meta) return meta.replace(/\/$/, "");
+  }
+  return (process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000").replace(/\/$/, "");
+}
+
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
 
 export interface UserSummary {
@@ -279,7 +287,7 @@ export async function apiFetch<T>(
     headers.set("Content-Type", "application/json");
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(`${getApiBase()}${path}`, {
     ...options,
     headers,
   });
@@ -297,7 +305,7 @@ export async function apiFetch<T>(
 }
 
 export async function fetchAuthorizedBlobUrl(path: string, token: string): Promise<string> {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await fetch(`${getApiBase()}${path}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) {

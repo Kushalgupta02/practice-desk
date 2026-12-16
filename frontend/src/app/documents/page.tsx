@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { UploadCloud, RotateCw, RefreshCw, AlertCircle, CheckCircle2, Copy } from "lucide-react";
-import { API_BASE, apiFetch, BatchUploadResponse, DocumentRecord, UploadItemResult } from "@/lib/api";
+import { apiFetch, BatchUploadResponse, DocumentRecord, getApiBase, UploadItemResult } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 
 export default function DocumentsPage() {
@@ -59,7 +59,7 @@ export default function DocumentsPage() {
       Array.from(files).forEach((f) => form.append("files", f));
       form.append("simulate_transient_failures", String(simTransient));
 
-      const res = await fetch(`${API_BASE}/clients/${activeWorkspace.id}/documents`, {
+      const res = await fetch(`${getApiBase()}/clients/${activeWorkspace.id}/documents`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
         body: form,
