@@ -1,0 +1,43 @@
+sequenceDiagram
+    actor User as Accountant / Client User
+    participant API as FastAPI Upload & Search API
+    participant Guard as Auth & Tenant Guard
+    participant Store as Object Storage (Local/S3)
+    participant DB as PostgreSQL
+    participant Queue as Redis Queue
+    participant Worker as Extraction & Indexing Worker
+
+    User->>API: POST /clients/{ws_id}/documents (multipart files)
+    API->>Guard: Verify JWT + firm_id + client_workspace_id write access
+    Guard-->>API: WorkspaceAuthContext
+    API->>API: Validate extension, MIME, magic bytes, size (25MB), PDF quota (50)
+    API->>API: Compute SHA-256 of bytes
+    API->>DB: Check (client_workspace_id, sha256)
+    alt Exact-byte duplicate exists
+        DB-->>API: Existing Document (duplicate=true)
+        API-->>User: 202 Accepted {duplicate: true, document_id}
+    else New bytes
+        API->>Store: Put raw bytes at firms/{firm_id}/workspaces/{ws_id}/raw/{doc_id}.{ext}
+        API->>DB: Insert Document (QUEUED/UPLOADED) + DocumentJob (QUEUED/UPLOADED)
+        API->>Queue: LPUSH job payload to practicedesk:jobs:ready
+        API-->>User: 202 Accepted {document_id, job_id, status: QUEUED}
+    end
+
+    Worker->>Queue: BRPOPLPUSH pop next (check per-tenant concurrency slot)
+    Worker->>DB: Update status=PROCESSING, stage=EXTRACTING
+    Worker->>Store: Read raw bytes
+    Worker->>Worker: Classify page -> Native PDF / OpenCV+RapidOCR -> Invoice Parser
+    Worker->>Store: Save rendered upright PNG pages
+    Worker->>DB: Update stage=EXTRACTED -> stage=INDEXING
+    Worker->>Worker: Structure-aware chunking + FastEmbed (bge-small-en-v1.5)
+    Worker->>DB: BEGIN TX: Delete prior outputs -> Insert Pages, Fields, Invoice, LineItems, Chunks -> Bump ws.index_version -> Set status=READY
+    Worker->>Queue: ACK job from processing list
+
+    User->>API: POST /clients/{ws_id}/chat {query}
+    API->>Guard: Verify JWT + firm_id + client_workspace_id access
+    API->>DB: Read ws.index_version
+    API->>Queue: Check L1 QueryCache (key includes firm_id, ws_id, index_version)
+    API->>DB: Hybrid Search (READY docs only: BM25 + FTS + Vector cosine)
+    API->>API: Grounded QA synthesis + citation provenance + no-answer check
+    API->>DB: Persist ChatSession, ChatMessages, Citations, L2 QueryCache
+    API-->>User: 200 OK {answer, cache_status, index_version, citations[]}

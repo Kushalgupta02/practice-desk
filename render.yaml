@@ -1,0 +1,79 @@
+services:
+  - type: web
+    name: practice-desk-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: practice-desk-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: practice-desk-redis
+          property: connectionString
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: STORAGE_BACKEND
+        value: local
+      - key: LOCAL_STORAGE_PATH
+        value: /app/storage
+      - key: CORS_ORIGINS
+        sync: false
+
+  - type: worker
+    name: practice-desk-worker
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    dockerCommand: python -m app.worker
+    plan: starter
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: practice-desk-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: practice-desk-redis
+          property: connectionString
+      - key: JWT_SECRET_KEY
+        sync: false
+      - key: STORAGE_BACKEND
+        value: s3
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_REGION
+        sync: false
+      - key: S3_ENDPOINT_URL
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+
+  - type: web
+    name: practice-desk-web
+    runtime: docker
+    dockerfilePath: ./frontend/Dockerfile
+    dockerContext: .
+    plan: free
+    envVars:
+      - key: NEXT_PUBLIC_API_BASE_URL
+        sync: false
+
+  - type: redis
+    name: practice-desk-redis
+    plan: free
+    ipAllowList: []
+
+databases:
+  - name: practice-desk-db
+    plan: free
+    databaseName: practicedesk
+    user: postgres

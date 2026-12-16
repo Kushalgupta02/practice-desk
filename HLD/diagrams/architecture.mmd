@@ -1,0 +1,48 @@
+flowchart LR
+    subgraph ClientTier["Browser / Client Tier"]
+        UI["Next.js Web UI<br/>(Firm & Client Context Bar)"]
+    end
+
+    subgraph APITier["Stateless Web / API Tier (FastAPI)"]
+        AUTH["JWT Auth + RBAC Guard<br/>(firm_id + workspace_id check)"]
+        UP["Upload API<br/>(MIME/Magic/Size + SHA-256 Dedup)"]
+        RET["Hybrid Search & Grounded QA<br/>(READY-only filter + Citations)"]
+        OBS["Health & Metrics API"]
+    end
+
+    subgraph TenantState["Tenant-Scoped Persistence & Cache"]
+        PG[("PostgreSQL 16<br/>(Normalized Schema, FTS GIN,<br/>Structured Invoices, Chunks, Cache)")]
+        OBJ[("Object Storage<br/>(Local FS dev / S3-R2 prod)<br/>firms/{firm_id}/workspaces/{ws_id}/")]
+        RD[("Redis 7<br/>Fair Queues + Retry ZSET + DLQ<br/>+ L1 Tenant Query Cache")]
+    end
+
+    subgraph WorkerTier["Asynchronous Worker Pool"]
+        WRK["Worker Coordinator<br/>(Per-Tenant Concurrency Cap)"]
+        CLS["Page Classifier<br/>(Native vs Scanned vs Mixed)"]
+        OCR["Preprocess & OCR Engine<br/>(OpenCV Deskew/Orient + RapidOCR)"]
+        INV["Structured Parser &<br/>Math Reconciliation"]
+        IDX["Structure-Aware Chunker +<br/>FastEmbed BGE-Small-v1.5"]
+    end
+
+    UI -->|HTTPS + Bearer JWT| AUTH
+    AUTH --> UP
+    AUTH --> RET
+    AUTH --> OBS
+
+    UP -->|1. Atomic Metadata + Dedup| PG
+    UP -->|2. Raw Bytes| OBJ
+    UP -->|3. Enqueue job_id| RD
+
+    RD -->|4. Fair Pop| WRK
+    WRK -->|Read Raw| OBJ
+    WRK --> CLS
+    CLS -->|Native PDF| INV
+    CLS -->|Scanned / Mixed| OCR
+    OCR -->|Upright PNG| OBJ
+    OCR --> INV
+    INV --> IDX
+    IDX -->|Atomic Write + Bump index_version| PG
+
+    RET -->|Check L1 Cache| RD
+    RET -->|BM25 + FTS + Vector + Structured| PG
+    RET -->|Stream Page PNG / Content| OBJ
