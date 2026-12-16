@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 import io
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -140,14 +141,17 @@ def _score_ocr_readability(ocr_engine, bgr: np.ndarray) -> Tuple[float, float, i
 
 def _quick_tesseract_text_score(bgr: np.ndarray) -> float:
     """Estimate upright readability confidence using Tesseract TSV mean word confidence."""
-    with tempfile.NamedTemporaryFile(suffix=".png") as tf:
-        cv2.imwrite(tf.name, bgr)
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if len(bgr.shape) == 3 else bgr
+    tess_env = {**os.environ, "OMP_THREAD_LIMIT": "1"}
+    with tempfile.NamedTemporaryFile(suffix=".bmp") as tf:
+        cv2.imwrite(tf.name, gray)
         try:
             proc = subprocess.run(
                 ["tesseract", tf.name, "stdout", "--psm", "6", "tsv"],
                 capture_output=True,
                 text=True,
-                timeout=12,
+                timeout=60,
+                env=tess_env,
             )
             confs: List[float] = []
             for row in (proc.stdout or "").splitlines()[1:]:
@@ -168,14 +172,17 @@ def detect_rotation_with_tesseract(bgr: np.ndarray) -> int:
     h, w = bgr.shape[:2]
     scale = min(1.0, 2200.0 / max(h, w))
     sample = cv2.resize(bgr, (int(w * scale), int(h * scale))) if scale < 1.0 else bgr
-    with tempfile.NamedTemporaryFile(suffix=".png") as tf:
-        cv2.imwrite(tf.name, sample)
+    gray = cv2.cvtColor(sample, cv2.COLOR_BGR2GRAY) if len(sample.shape) == 3 else sample
+    tess_env = {**os.environ, "OMP_THREAD_LIMIT": "1"}
+    with tempfile.NamedTemporaryFile(suffix=".bmp") as tf:
+        cv2.imwrite(tf.name, gray)
         try:
             proc = subprocess.run(
                 ["tesseract", tf.name, "stdout", "--psm", "0"],
                 capture_output=True,
                 text=True,
-                timeout=10,
+                timeout=60,
+                env=tess_env,
             )
             out = (proc.stdout or "") + "\n" + (proc.stderr or "")
             m = re.search(r"Rotate:\s*(0|90|180|270)", out)

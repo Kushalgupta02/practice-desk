@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 import gc
+import os
 import re
 import shutil
 import subprocess
@@ -245,14 +246,17 @@ def _is_meaningful_text(text: str) -> bool:
 
 
 def _run_tesseract_tsv_words(bgr: np.ndarray, psm: int = 3) -> List[Tuple[int, int, int, int, int, int, int, str, float]]:
-    """Run Tesseract TSV extraction in an isolated subprocess so memory returns immediately."""
-    with tempfile.NamedTemporaryFile(suffix=".png") as tf:
-        cv2.imwrite(tf.name, bgr)
+    """Run Tesseract TSV extraction in a single-threaded subprocess so memory returns immediately."""
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if len(bgr.shape) == 3 else bgr
+    tess_env = {**os.environ, "OMP_THREAD_LIMIT": "1"}
+    with tempfile.NamedTemporaryFile(suffix=".bmp") as tf:
+        cv2.imwrite(tf.name, gray)
         proc = subprocess.run(
             ["tesseract", tf.name, "stdout", "--psm", str(psm), "tsv"],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=120,
+            env=tess_env,
         )
     words: List[Tuple[int, int, int, int, int, int, int, str, float]] = []
     for row in (proc.stdout or "").splitlines()[1:]:

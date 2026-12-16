@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.auth import hash_password
 from app.config import get_settings
 from app.database import init_db, session_scope
+from app.logging_utils import get_logger, log_event
 from app.models import (
     ClientAssignment,
     ClientWorkspace,
@@ -293,17 +294,25 @@ def seed_demo_data(import_fixtures: bool = False, fixtures_root: Optional[Path] 
                 if folder.exists():
                     for file_path in sorted(folder.iterdir()):
                         if file_path.is_file() and file_path.suffix.lower() in (".pdf", ".png", ".jpg", ".jpeg"):
-                            doc_id = _ingest_bytes_through_real_pipeline(
-                                db, fid, wid, uid, file_path.name, file_path.read_bytes()
-                            )
-                            ingested.append((file_path.name, doc_id))
+                            try:
+                                doc_id = _ingest_bytes_through_real_pipeline(
+                                    db, fid, wid, uid, file_path.name, file_path.read_bytes()
+                                )
+                                ingested.append((file_path.name, doc_id))
+                            except Exception as exc:
+                                db.rollback()
+                                log_event(get_logger("practicedesk.seed"), "warning", "Seeded fixture failed", filename=file_path.name, error=str(exc))
 
             # Also seed synthetic Harborstone invoice in Firm B so Firm B has a READY doc immediately
             fb_pdf = _generate_synthetic_firm_b_invoice_pdf()
-            doc_id = _ingest_bytes_through_real_pipeline(
-                db, firm_b.id, ws_harbor.id, harbor_owner.id, "harborstone_equipment_invoice.pdf", fb_pdf
-            )
-            ingested.append(("harborstone_equipment_invoice.pdf", doc_id))
+            try:
+                doc_id = _ingest_bytes_through_real_pipeline(
+                    db, firm_b.id, ws_harbor.id, harbor_owner.id, "harborstone_equipment_invoice.pdf", fb_pdf
+                )
+                ingested.append(("harborstone_equipment_invoice.pdf", doc_id))
+            except Exception as exc:
+                db.rollback()
+                log_event(get_logger("practicedesk.seed"), "warning", "Harborstone seed failed", error=str(exc))
 
         return {
             "firm_a_id": firm_a.id,
