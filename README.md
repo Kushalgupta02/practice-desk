@@ -2,6 +2,12 @@
 
 **Practice Desk** is a multi-tenant, self-serve document intelligence SaaS built for accounting practices. Independent firms and solo practitioners can sign up, create client workspaces, assign accountants or client users, upload batches of PDFs/PNGs/JPEGs, process documents asynchronously with OCR and structured extraction, and ask evidence-backed questions with clickable page-and-bounding-box citations.
 
+- **Live Web App**: https://practice-desk-web.onrender.com
+- **Live Backend API & OpenAPI Docs**: https://practice-desk-api.onrender.com/docs (`GET /health` at https://practice-desk-api.onrender.com/health)
+- **Public Repository**: https://github.com/Kushalgupta02/practice-desk
+
+> Note: The live demo runs on Render's free tier (`0.1` shared vCPU / `512 MB` RAM), so the first request after 15 minutes of inactivity may take ~30–50 seconds for container wake-up, and newly uploaded ad-hoc files use ephemeral local storage unless `STORAGE_BACKEND=s3` is attached (all seeded demo fixtures self-heal automatically on startup).
+
 ---
 
 ## Feature Highlights
@@ -113,6 +119,7 @@ See [`.env.example`](.env.example) for all configuration options:
 | `MAX_PDFS_PER_WORKSPACE` | `50` | Max PDFs allowed per client workspace |
 | `WORKER_MAX_RETRIES` | `3` | Bounded transient failure retry limit |
 | `WORKER_PER_TENANT_CONCURRENCY` | `2` | Max concurrent worker jobs per firm |
+| `LOW_MEMORY_MODE` | `false` | `true` enables ~389 MB peak RSS mode (Tesseract TSV + `TextRecognizer`-only + `potion-base-8M`) for 512 MB hosts |
 | `OCR_CONFIDENCE_THRESHOLD` | `0.62` | Threshold below which OCR tokens flag `needs_review` |
 | `CACHE_TTL_SECONDS` | `300` | Query cache TTL |
 | `LLM_PROVIDER` / `LLM_API_KEY` | `none` / `""` | Optional Gemini or OpenAI synthesis (unused by default) |
