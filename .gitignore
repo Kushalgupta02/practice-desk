@@ -23,6 +23,7 @@ frontend/build/
 dist/
 build/
 coverage/
+*.tsbuildinfo
 npm-debug.log*
 
 # Local runtime storage & logs
