@@ -3,6 +3,10 @@
 from dataclasses import dataclass
 import io
 import math
+import re
+import shutil
+import subprocess
+import tempfile
 from typing import List, Tuple
 
 import cv2
@@ -80,14 +84,16 @@ def deskew_bgr(img: np.ndarray, angle_deg: float) -> np.ndarray:
     return cv2.warpAffine(img, mat, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
 
 
-def enhance_for_ocr(bgr: np.ndarray) -> np.ndarray:
-    """Apply subtle CLAHE contrast enhancement and bilateral denoising for low-contrast scans."""
+def enhance_for_ocr(bgr: np.ndarray, low_memory: bool = False) -> np.ndarray:
+    """Apply subtle CLAHE contrast enhancement and denoising for low-contrast scans."""
     lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
     l_chan, a_chan, b_chan = cv2.split(lab)
     clahe = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8))
     cl = clahe.apply(l_chan)
     merged = cv2.merge((cl, a_chan, b_chan))
     enhanced = cv2.cvtColor(merged, cv2.COLOR_LAB2BGR)
+    if low_memory:
+        return cv2.bilateralFilter(enhanced, 5, 30, 30)
     return cv2.fastNlMeansDenoisingColored(enhanced, None, h=3, hColor=3, templateWindowSize=7, searchWindowSize=15)
 
 
@@ -132,8 +138,72 @@ def _score_ocr_readability(ocr_engine, bgr: np.ndarray) -> Tuple[float, float, i
     return composite, horiz_ratio, len(res)
 
 
-def detect_and_fix_orientation(ocr_engine, bgr: np.ndarray) -> Tuple[np.ndarray, int]:
-    """Detect 0/90/180/270 rotation using OCR box aspect geometry + readability scoring."""
+def _quick_tesseract_text_score(bgr: np.ndarray) -> float:
+    """Estimate upright readability confidence using Tesseract TSV mean word confidence."""
+    with tempfile.NamedTemporaryFile(suffix=".png") as tf:
+        cv2.imwrite(tf.name, bgr)
+        try:
+            proc = subprocess.run(
+                ["tesseract", tf.name, "stdout", "--psm", "6", "tsv"],
+                capture_output=True,
+                text=True,
+                timeout=12,
+            )
+            confs: List[float] = []
+            for row in (proc.stdout or "").splitlines()[1:]:
+                cols = row.split("\t")
+                if len(cols) >= 12 and cols[11].strip():
+                    c = float(cols[10])
+                    if c > 0 and re.search(r"[A-Za-z0-9]{2,}", cols[11].strip()):
+                        confs.append(c)
+            return (sum(confs) / len(confs)) if len(confs) >= 3 else 0.0
+        except Exception:
+            return 0.0
+
+
+def detect_rotation_with_tesseract(bgr: np.ndarray) -> int:
+    """Detect 0/90/180/270 clockwise rotation via Tesseract OSD in low memory."""
+    if not shutil.which("tesseract"):
+        return 0
+    h, w = bgr.shape[:2]
+    scale = min(1.0, 2200.0 / max(h, w))
+    sample = cv2.resize(bgr, (int(w * scale), int(h * scale))) if scale < 1.0 else bgr
+    with tempfile.NamedTemporaryFile(suffix=".png") as tf:
+        cv2.imwrite(tf.name, sample)
+        try:
+            proc = subprocess.run(
+                ["tesseract", tf.name, "stdout", "--psm", "0"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            m = re.search(r"Rotate:\s*(0|90|180|270)", out)
+            if m:
+                deg = int(m.group(1))
+                if deg == 0:
+                    return 0
+                c_match = re.search(r"Orientation confidence:\s*([0-9.]+)", out)
+                osd_conf = float(c_match.group(1)) if c_match else 0.0
+                if osd_conf >= 5.0:
+                    return deg
+                # Verify borderline OSD decisions so upright pages are never inverted
+                base_sc = _quick_tesseract_text_score(sample)
+                rot_sc = _quick_tesseract_text_score(rotate_image_90(sample, deg))
+                return deg if rot_sc > base_sc + 5.0 else 0
+        except Exception:
+            return 0
+    return 0
+
+
+def detect_and_fix_orientation(ocr_engine, bgr: np.ndarray, use_tesseract_osd: bool = False) -> Tuple[np.ndarray, int]:
+    """Detect 0/90/180/270 rotation using Tesseract OSD (low memory) or OCR box geometry scoring."""
+    if use_tesseract_osd and shutil.which("tesseract"):
+        deg = detect_rotation_with_tesseract(bgr)
+        if deg in (90, 180, 270):
+            return rotate_image_90(bgr, deg), deg
+        return bgr, 0
+
     base_score, horiz_ratio, box_count = _score_ocr_readability(ocr_engine, bgr)
     h, w = bgr.shape[:2]
     candidates = [0]
@@ -161,19 +231,21 @@ def detect_and_fix_orientation(ocr_engine, bgr: np.ndarray) -> Tuple[np.ndarray,
     return bgr, 0
 
 
-def preprocess_page_image(ocr_engine, bgr: np.ndarray, detect_rotation: bool = True) -> PreprocessedPage:
+def preprocess_page_image(
+    ocr_engine, bgr: np.ndarray, detect_rotation: bool = True, low_memory: bool = False
+) -> PreprocessedPage:
     """Run full preprocessing (orientation -> deskew -> contrast enhancement)."""
     rot_deg = 0
     upright = bgr
-    if detect_rotation and ocr_engine is not None:
-        upright, rot_deg = detect_and_fix_orientation(ocr_engine, bgr)
+    if detect_rotation and (low_memory or ocr_engine is not None):
+        upright, rot_deg = detect_and_fix_orientation(ocr_engine, bgr, use_tesseract_osd=low_memory)
 
     gray = cv2.cvtColor(upright, cv2.COLOR_BGR2GRAY)
     skew = estimate_skew_angle(gray)
     if abs(skew) >= 0.35:
         upright = deskew_bgr(upright, skew)
 
-    enhanced = enhance_for_ocr(upright)
+    enhanced = upright if low_memory else enhance_for_ocr(upright, low_memory=low_memory)
     h, w = upright.shape[:2]
     return PreprocessedPage(
         upright_bgr=upright,

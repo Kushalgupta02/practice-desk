@@ -29,10 +29,18 @@ async def lifespan(_app: FastAPI):
         from app.seed import seed_demo_data
         from app.worker import run_worker_loop
 
-        # Create demo firms/users synchronously (<0.3s), then import fixtures & start worker thread
+        # Create demo firms/users synchronously (<0.3s), then sequentially import fixtures & run worker loop
+        # so extraction never overlaps in memory on constrained hosts.
         seed_demo_data(import_fixtures=False)
-        threading.Thread(target=lambda: seed_demo_data(import_fixtures=True), daemon=True).start()
-        threading.Thread(target=lambda: run_worker_loop(register_signals=False), daemon=True).start()
+
+        def _seed_and_run_worker() -> None:
+            try:
+                seed_demo_data(import_fixtures=True)
+            except Exception as exc:
+                log_event(logger, "error", "Demo fixture seed failed", error=str(exc))
+            run_worker_loop(register_signals=False)
+
+        threading.Thread(target=_seed_and_run_worker, daemon=True).start()
         log_event(logger, "info", "Embedded background worker and seed thread started")
     log_event(logger, "info", "Practice Desk API initialized")
     yield

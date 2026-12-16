@@ -1,28 +1,39 @@
-"""Local CPU ONNX semantic embeddings via FastEmbed (BAAI/bge-small-en-v1.5)."""
+"""Local CPU ONNX semantic embeddings via FastEmbed (supports low-memory mode)."""
 
 from typing import List, Optional
 
 from fastembed import TextEmbedding
 import numpy as np
 
+from app.config import get_settings
+
 _embed_model: Optional[TextEmbedding] = None
-EMBED_MODEL_NAME = "BAAI/bge-small-en-v1.5"
+_loaded_model_name: Optional[str] = None
+
+
+def resolve_embedding_model_name() -> str:
+    settings = get_settings()
+    if settings.embedding_model:
+        return settings.embedding_model
+    return "minishlab/potion-base-8M" if settings.low_memory_mode else "BAAI/bge-small-en-v1.5"
 
 
 def get_embedding_model() -> TextEmbedding:
-    """Lazy-load FastEmbed ONNX model once per process."""
-    global _embed_model
-    if _embed_model is None:
-        _embed_model = TextEmbedding(model_name=EMBED_MODEL_NAME)
+    """Lazy-load FastEmbed model once per process with single-thread memory conservation."""
+    global _embed_model, _loaded_model_name
+    target = resolve_embedding_model_name()
+    if _embed_model is None or _loaded_model_name != target:
+        _embed_model = TextEmbedding(model_name=target, threads=1)
+        _loaded_model_name = target
     return _embed_model
 
 
 def embed_texts(texts: List[str]) -> List[List[float]]:
-    """Compute unit-normalized 384-d embeddings for a batch of passages."""
+    """Compute unit-normalized embeddings for a batch of passages."""
     if not texts:
         return []
     model = get_embedding_model()
-    vecs = list(model.embed(texts, batch_size=32))
+    vecs = list(model.embed(texts, batch_size=16))
     out: List[List[float]] = []
     for v in vecs:
         arr = np.asarray(v, dtype=np.float32)

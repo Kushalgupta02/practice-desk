@@ -178,7 +178,7 @@ def hybrid_search(
         coverage = matched_terms / max(1, len(content_terms))
         bigram_hits = sum(1 for bg in bigrams if bg in haystack)
 
-        lex = float(bm25_norm[i])
+        lex = float(bm25_norm[i]) if max_bm25 > 0 else (coverage * 0.85)
         if chunk.id in fts_scores:
             lex = min(1.0, lex + 0.20 * min(1.0, fts_scores[chunk.id]))
         sem = max(0.0, float(sem_raw[i]))

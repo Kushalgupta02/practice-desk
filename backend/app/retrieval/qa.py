@@ -103,7 +103,7 @@ def _detect_evidence_sufficiency(
     if entity_matches == 0:
         if max_cov < 0.30 and max_sem < 0.65:
             return False
-        if max_lex < 0.18 and max_sem < 0.58:
+        if max_lex < 0.18 and max_sem < 0.58 and max_cov < 0.50:
             return False
 
     return True

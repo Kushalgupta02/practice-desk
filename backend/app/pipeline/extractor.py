@@ -1,6 +1,7 @@
 """Page-by-page extraction orchestrator handling native PDFs, scanned PDFs, mixed PDFs, and images."""
 
 from dataclasses import dataclass
+import gc
 import io
 import time
 from typing import Any, Dict, List, Optional
@@ -9,6 +10,7 @@ import fitz  # PyMuPDF
 import numpy as np
 import pdfplumber
 
+from app.config import get_settings
 from app.pipeline.classifier import CorruptDocumentError, classify_pdf_page, infer_document_type
 from app.pipeline.ocr import _extract_tables_from_rows, _group_boxes_into_rows, run_ocr_on_bgr
 from app.pipeline.preprocess import decode_image_bytes
@@ -186,18 +188,12 @@ def extract_document_bytes(data: bytes, extension: str, filename: str) -> Extrac
         except Exception as exc:
             raise CorruptDocumentError(f"Corrupt or unreadable PDF file: {exc}") from exc
 
-        try:
-            plumber_doc = pdfplumber.open(io.BytesIO(data))
-        except Exception as exc:
-            fitz_doc.close()
-            raise CorruptDocumentError(f"PDF structure validation failed: {exc}") from exc
-
+        plumber_doc = None
         try:
             for p_idx in range(fitz_doc.page_count):
                 fpage = fitz_doc[p_idx]
-                ppage = plumber_doc.pages[p_idx]
                 route = classify_pdf_page(fpage)
-                dpi = 150 if route == "native_pdf" else 200
+                dpi = 150 if (route == "native_pdf" or get_settings().low_memory_mode) else 200
                 pix = fpage.get_pixmap(dpi=dpi)
                 rgb = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
                 if pix.n == 4:
@@ -207,7 +203,14 @@ def extract_document_bytes(data: bytes, extension: str, filename: str) -> Extrac
                 else:
                     bgr = np.repeat(rgb, 3, axis=2)
 
+                if route in ("native_pdf", "hybrid_pdf_ocr") and plumber_doc is None:
+                    try:
+                        plumber_doc = pdfplumber.open(io.BytesIO(data))
+                    except Exception as exc:
+                        raise CorruptDocumentError(f"PDF structure validation failed: {exc}") from exc
+
                 if route == "native_pdf":
+                    ppage = plumber_doc.pages[p_idx]
                     blocks, trans = _extract_native_pdf_blocks(fpage)
                     tables = _extract_native_tables(fpage, ppage)
                     png_bytes = pix.tobytes("png")
@@ -234,6 +237,7 @@ def extract_document_bytes(data: bytes, extension: str, filename: str) -> Extrac
                     ocr_ms_total += (time.perf_counter() - t_ocr) * 1000.0
                     # If hybrid_pdf_ocr had native text AND OCR overlay, prefer native text + OCR handwritten notes
                     if route == "hybrid_pdf_ocr":
+                        ppage = plumber_doc.pages[p_idx]
                         nat_blocks, nat_trans = _extract_native_pdf_blocks(fpage)
                         nat_tables = _extract_native_tables(fpage, ppage)
                         extra_notes = [n for n in ocr_res.handwritten_notes]
@@ -272,9 +276,13 @@ def extract_document_bytes(data: bytes, extension: str, filename: str) -> Extrac
                                 ambiguous_regions=ocr_res.ambiguous_regions,
                             )
                         )
+                del bgr, rgb, pix
+                if route != "native_pdf":
+                    gc.collect()
         finally:
             fitz_doc.close()
-            plumber_doc.close()
+            if plumber_doc is not None:
+                plumber_doc.close()
     else:
         raise CorruptDocumentError(f"Unsupported extension '{ext}'.")
 

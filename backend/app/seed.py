@@ -15,12 +15,15 @@ from app.models import (
     ClientAssignment,
     ClientWorkspace,
     Document,
+    DocumentChunk,
     DocumentJob,
+    DocumentPage,
     Firm,
     FirmMembership,
     User,
 )
 from app.pipeline.pipeline_runner import process_document_job
+from app.retrieval.embeddings import embed_query
 from app.storage import build_raw_document_key, get_storage
 
 
@@ -133,12 +136,62 @@ def _ingest_bytes_through_real_pipeline(
 ) -> Optional[str]:
     """Persist bytes and execute the exact real extraction + indexing pipeline (no hard-coded data)."""
     sha = hashlib.sha256(raw_bytes).hexdigest()
+    storage = get_storage()
     existing = (
         db.query(Document)
         .filter(Document.client_workspace_id == workspace_id, Document.sha256 == sha)
         .first()
     )
     if existing:
+        pages = db.query(DocumentPage).filter(DocumentPage.document_id == existing.id).all()
+        missing_files = (not storage.exists(existing.storage_key)) or (not pages) or any(
+            bool(p.rendered_image_key) and not storage.exists(p.rendered_image_key) for p in pages
+        )
+        sample_chunk = (
+            db.query(DocumentChunk)
+            .filter(DocumentChunk.document_id == existing.id)
+            .first()
+        )
+        expected_dim = len(embed_query("dimension check"))
+        dim_mismatch = (
+            sample_chunk is not None
+            and sample_chunk.embedding_json is not None
+            and len(sample_chunk.embedding_json) != expected_dim
+        )
+        if existing.status == "READY" and not missing_files and not dim_mismatch:
+            return existing.id
+
+        # Restore ephemeral raw file if needed and re-run idempotent pipeline to recover READY + embeddings
+        if not storage.exists(existing.storage_key):
+            ext = filename.rsplit(".", 1)[-1].lower()
+            mime = "application/pdf" if ext == "pdf" else ("image/png" if ext == "png" else "image/jpeg")
+            if existing.storage_key == "pending":
+                existing.storage_key = build_raw_document_key(firm_id, workspace_id, existing.id, ext)
+            storage.put_bytes(existing.storage_key, raw_bytes, content_type=mime)
+
+        job = (
+            db.query(DocumentJob)
+            .filter(DocumentJob.document_id == existing.id)
+            .order_by(DocumentJob.created_at.desc())
+            .first()
+        )
+        if job is None:
+            job = DocumentJob(
+                firm_id=firm_id,
+                client_workspace_id=workspace_id,
+                document_id=existing.id,
+                status="QUEUED",
+                stage="UPLOADED",
+                max_retries=get_settings().worker_max_retries,
+            )
+            db.add(job)
+        job.status = "QUEUED"
+        job.stage = "UPLOADED"
+        job.last_error = None
+        existing.status = "QUEUED"
+        existing.stage = "UPLOADED"
+        db.commit()
+        process_document_job(db, job.id)
         return existing.id
 
     ext = filename.rsplit(".", 1)[-1].lower()

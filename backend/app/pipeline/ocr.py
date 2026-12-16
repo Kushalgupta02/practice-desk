@@ -1,12 +1,18 @@
 """OCR engine wrapper, scanned table reconstruction, and handwriting/ambiguity detection."""
 
 from dataclasses import dataclass, field
+import gc
 import re
+import shutil
+import subprocess
+import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
 from rapidocr_onnxruntime import RapidOCR
+from rapidocr_onnxruntime.ch_ppocr_rec import TextRecognizer
+from rapidocr_onnxruntime.main import DEFAULT_CFG_PATH, read_yaml, update_model_path
 
 from app.config import get_settings
 from app.pipeline.preprocess import (
@@ -16,14 +22,27 @@ from app.pipeline.preprocess import (
 )
 
 _ocr_singleton: Optional[RapidOCR] = None
+_rec_only_singleton: Optional[TextRecognizer] = None
 
 
 def get_ocr_engine() -> RapidOCR:
-    """Lazy-load RapidOCR ONNX engine once per process."""
+    """Lazy-load full RapidOCR ONNX engine once per process."""
     global _ocr_singleton
     if _ocr_singleton is None:
         _ocr_singleton = RapidOCR()
     return _ocr_singleton
+
+
+def get_rec_only_engine() -> TextRecognizer:
+    """Lazy-load lightweight RapidOCR TextRecognizer-only (~135 MB RSS) for low-memory environments."""
+    global _rec_only_singleton
+    if _rec_only_singleton is None:
+        cfg = update_model_path(read_yaml(DEFAULT_CFG_PATH))
+        cfg["Rec"]["rec_batch_num"] = 1
+        cfg["Rec"]["intra_op_num_threads"] = 1
+        cfg["Rec"]["inter_op_num_threads"] = 1
+        _rec_only_singleton = TextRecognizer(cfg["Rec"])
+    return _rec_only_singleton
 
 
 @dataclass
@@ -225,23 +244,164 @@ def _is_meaningful_text(text: str) -> bool:
     return len(cleaned) >= 2 or cleaned.isdigit()
 
 
-def run_ocr_on_bgr(bgr: np.ndarray, detect_rotation: bool = True) -> OcrPageResult:
-    """Preprocess a page image, run RapidOCR, reconstruct tables, and detect handwriting/ambiguity."""
-    settings = get_settings()
-    conf_thresh = settings.ocr_confidence_threshold
-    engine = get_ocr_engine()
+def _run_tesseract_tsv_words(bgr: np.ndarray, psm: int = 3) -> List[Tuple[int, int, int, int, int, int, int, str, float]]:
+    """Run Tesseract TSV extraction in an isolated subprocess so memory returns immediately."""
+    with tempfile.NamedTemporaryFile(suffix=".png") as tf:
+        cv2.imwrite(tf.name, bgr)
+        proc = subprocess.run(
+            ["tesseract", tf.name, "stdout", "--psm", str(psm), "tsv"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    words: List[Tuple[int, int, int, int, int, int, int, str, float]] = []
+    for row in (proc.stdout or "").splitlines()[1:]:
+        cols = row.split("\t")
+        if len(cols) < 12:
+            continue
+        txt = cols[11].strip()
+        try:
+            conf = float(cols[10])
+        except ValueError:
+            continue
+        if not txt or conf < 0:
+            continue
+        words.append(
+            (
+                int(cols[2]),
+                int(cols[3]),
+                int(cols[4]),
+                int(cols[6]),
+                int(cols[7]),
+                int(cols[8]),
+                int(cols[9]),
+                txt,
+                conf / 100.0,
+            )
+        )
+    words.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+    return words
 
-    prep: PreprocessedPage = preprocess_page_image(engine, bgr, detect_rotation=detect_rotation)
-    h, w = prep.height, prep.width
 
-    raw_res, _ = engine(prep.enhanced_bgr)
+def _refine_word_with_rec(
+    rec_engine: TextRecognizer, bgr: np.ndarray, x0: int, y0: int, x1: int, y1: int, txt: str, conf: float
+) -> Tuple[str, float]:
+    """Refine numeric, identifier, or low-confidence single word tokens via white-bordered TextRecognizer crop."""
+    if not (re.search(r"[0-9]", txt) or conf < 0.78):
+        return txt, conf
+    h, w = bgr.shape[:2]
+    px0, py0 = max(0, x0 - 1), max(0, y0 - 2)
+    px1, py1 = min(w, x1 + 1), min(h, y1 + 2)
+    crop = bgr[py0:py1, px0:px1]
+    if crop.size == 0:
+        return txt, conf
+    bordered = cv2.copyMakeBorder(crop, 4, 4, 8, 8, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+    res, _ = rec_engine([bordered])
+    if res and res[0][0].strip():
+        rt, rc = res[0][0].strip(), float(res[0][1])
+        if rc >= 0.72 and abs(len(rt) - len(txt)) <= max(3, int(len(txt) * 0.45)):
+            return rt, rc
+    return txt, conf
+
+
+def _extract_tesseract_cell_boxes(
+    bgr: np.ndarray, rec_engine: TextRecognizer, w: int, h: int, refine_words: bool = True, psm: int = 3
+) -> List[Tuple[List[float], str, float]]:
+    """Convert Tesseract word TSV into spacing-preserving table cell bounding boxes."""
+    words = _run_tesseract_tsv_words(bgr, psm=psm)
+    spans: List[Dict[str, Any]] = []
+    for blk, par, line, x0, y0, bw, bh, txt, conf in words:
+        x1, y1 = x0 + bw, y0 + bh
+        if refine_words:
+            txt, conf = _refine_word_with_rec(rec_engine, bgr, x0, y0, x1, y1, txt, conf)
+        key = (blk, par, line)
+        if spans and spans[-1]["key"] == key and (x0 - spans[-1]["x1"]) <= max(12, spans[-1]["h"] * 0.95):
+            prev = spans[-1]
+            prev["txt"] += " " + txt
+            prev["x1"] = max(prev["x1"], x1)
+            prev["y0"] = min(prev["y0"], y0)
+            prev["y1"] = max(prev["y1"], y1)
+            prev["h"] = max(prev["h"], bh)
+            prev["confs"].append(conf)
+        else:
+            spans.append({"key": key, "x0": x0, "y0": y0, "x1": x1, "y1": y1, "h": bh, "txt": txt, "confs": [conf]})
+
     boxes: List[Tuple[List[float], str, float]] = []
-    for item in raw_res or []:
-        poly, text, conf = item[0], (item[1] or "").strip(), float(item[2])
+    for sp in spans:
+        text = sp["txt"].strip()
         if not text:
             continue
-        bbox = _poly_to_norm_bbox(poly, w, h)
-        boxes.append((bbox, text, conf))
+        bbox = [
+            round(max(0.0, min(1.0, sp["x0"] / w)), 4),
+            round(max(0.0, min(1.0, sp["y0"] / h)), 4),
+            round(max(0.0, min(1.0, sp["x1"] / w)), 4),
+            round(max(0.0, min(1.0, sp["y1"] / h)), 4),
+        ]
+        avg_c = sum(sp["confs"]) / len(sp["confs"])
+        boxes.append((bbox, text, avg_c))
+    return boxes
+
+
+def _segment_ink_rows_for_rec(
+    rec_engine: TextRecognizer, ink_only: np.ndarray, ink_chroma: np.ndarray
+) -> List[Tuple[str, float, int, int]]:
+    """Slice multi-line handwritten ink crop horizontally and recognize lines one at a time."""
+    h_crop, w_crop = ink_only.shape[:2]
+    row_sum = (ink_chroma > 20).astype(np.uint8).sum(axis=1)
+    segs: List[Tuple[int, int]] = []
+    in_seg, start = False, 0
+    for r_i, val in enumerate(row_sum):
+        if val > 2 and not in_seg:
+            in_seg, start = True, r_i
+        elif val <= 2 and in_seg:
+            if r_i - start >= 6:
+                segs.append((max(0, start - 3), min(h_crop, r_i + 3)))
+            in_seg = False
+    if in_seg and h_crop - start >= 6:
+        segs.append((max(0, start - 3), h_crop))
+    if not segs:
+        segs = [(0, h_crop)]
+
+    results: List[Tuple[str, float, int, int]] = []
+    for sy0, sy1 in segs:
+        sub = cv2.resize(ink_only[sy0:sy1, :w_crop], None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
+        res, _ = rec_engine([sub])
+        if res and res[0][0].strip():
+            results.append((res[0][0].strip(), float(res[0][1]), sy0, sy1))
+    return results
+
+
+def _merge_box(boxes: List[Tuple[List[float], str, float]], norm: List[float], text: str, conf: float) -> None:
+    for idx_b, (eb, et, ec) in enumerate(boxes):
+        if _iou(norm, eb) > 0.35:
+            if conf >= ec or len(text) > len(et):
+                boxes[idx_b] = (norm, text, conf)
+            return
+    boxes.append((norm, text, conf))
+
+
+def run_ocr_on_bgr(bgr: np.ndarray, detect_rotation: bool = True) -> OcrPageResult:
+    """Preprocess a page image, run OCR (low-memory Tesseract+TextRecognizer or full RapidOCR), and reconstruct tables."""
+    settings = get_settings()
+    conf_thresh = settings.ocr_confidence_threshold
+    use_low_mem = settings.low_memory_mode and bool(shutil.which("tesseract"))
+
+    engine = None if use_low_mem else get_ocr_engine()
+    rec_engine = get_rec_only_engine() if use_low_mem else None
+
+    prep: PreprocessedPage = preprocess_page_image(engine, bgr, detect_rotation=detect_rotation, low_memory=use_low_mem)
+    h, w = prep.height, prep.width
+
+    boxes: List[Tuple[List[float], str, float]] = []
+    if use_low_mem and rec_engine is not None:
+        boxes = _extract_tesseract_cell_boxes(prep.upright_bgr, rec_engine, w, h, refine_words=True)
+    else:
+        raw_res, _ = engine(prep.enhanced_bgr)
+        for item in raw_res or []:
+            poly, text, conf = item[0], (item[1] or "").strip(), float(item[2])
+            if not text:
+                continue
+            boxes.append((_poly_to_norm_bbox(poly, w, h), text, conf))
 
     # Detect ink regions (colored handwriting) and unrecognized scribble/ambiguous stroke clusters
     ink_bboxes, ambiguous_bboxes = detect_ink_and_ambiguous_regions(prep.upright_bgr, boxes, conf_thresh)
@@ -263,31 +423,52 @@ def run_ocr_on_bgr(bgr: np.ndarray, detect_rotation: bool = True) -> OcrPageResu
         c_chroma = c_max - c_min
         ink_only = crop.copy()
         ink_only[c_chroma <= 24] = [255, 255, 255]
-        ink_only = cv2.resize(ink_only, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
 
-        crop_res, _ = engine(ink_only)
-        for item in crop_res or []:
-            poly, text, conf = item[0], (item[1] or "").strip(), float(item[2])
-            if not text or not _is_meaningful_text(text):
-                continue
-            cxs = [(p[0] / 1.5) + x0 for p in poly]
-            cys = [(p[1] / 1.5) + y0 for p in poly]
-            norm = [
-                round(max(0.0, min(1.0, min(cxs) / w)), 4),
-                round(max(0.0, min(1.0, min(cys) / h)), 4),
-                round(max(0.0, min(1.0, max(cxs) / w)), 4),
-                round(max(0.0, min(1.0, max(cys) / h)), 4),
-            ]
-            # Replace overlapping garbled box if isolated ink crop gives cleaner/higher-conf text
-            replaced = False
-            for idx_b, (eb, et, ec) in enumerate(boxes):
-                if _iou(norm, eb) > 0.35:
-                    if conf >= ec or len(text) > len(et):
-                        boxes[idx_b] = (norm, text, conf)
-                    replaced = True
-                    break
-            if not replaced:
-                boxes.append((norm, text, conf))
+        if use_low_mem and rec_engine is not None:
+            ink_up = cv2.resize(ink_only, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
+            cw_up, ch_up = ink_up.shape[1], ink_up.shape[0]
+            tess_spans = _extract_tesseract_cell_boxes(ink_up, rec_engine, cw_up, ch_up, refine_words=False, psm=6)
+            rec_lines = _segment_ink_rows_for_rec(rec_engine, ink_only, c_chroma)
+            best_tess = max((c for _, t, c in tess_spans if _is_meaningful_text(t)), default=0.0)
+            best_rec = max((c for t, c, _, _ in rec_lines if _is_meaningful_text(t)), default=0.0)
+            if best_tess >= best_rec and tess_spans:
+                for tb, text, conf in tess_spans:
+                    if not _is_meaningful_text(text):
+                        continue
+                    norm = [
+                        round(max(0.0, min(1.0, (tb[0] * (x1 - x0) + x0) / w)), 4),
+                        round(max(0.0, min(1.0, (tb[1] * (y1 - y0) + y0) / h)), 4),
+                        round(max(0.0, min(1.0, (tb[2] * (x1 - x0) + x0) / w)), 4),
+                        round(max(0.0, min(1.0, (tb[3] * (y1 - y0) + y0) / h)), 4),
+                    ]
+                    _merge_box(boxes, norm, text, conf)
+            else:
+                for text, conf, sy0, sy1 in rec_lines:
+                    if not _is_meaningful_text(text):
+                        continue
+                    norm = [
+                        round(max(0.0, min(1.0, x0 / w)), 4),
+                        round(max(0.0, min(1.0, (y0 + sy0) / h)), 4),
+                        round(max(0.0, min(1.0, x1 / w)), 4),
+                        round(max(0.0, min(1.0, (y0 + sy1) / h)), 4),
+                    ]
+                    _merge_box(boxes, norm, text, conf)
+        else:
+            ink_up = cv2.resize(ink_only, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
+            crop_res, _ = engine(ink_up)
+            for item in crop_res or []:
+                poly, text, conf = item[0], (item[1] or "").strip(), float(item[2])
+                if not text or not _is_meaningful_text(text):
+                    continue
+                cxs = [(p[0] / 1.5) + x0 for p in poly]
+                cys = [(p[1] / 1.5) + y0 for p in poly]
+                norm = [
+                    round(max(0.0, min(1.0, min(cxs) / w)), 4),
+                    round(max(0.0, min(1.0, min(cys) / h)), 4),
+                    round(max(0.0, min(1.0, max(cxs) / w)), 4),
+                    round(max(0.0, min(1.0, max(cys) / h)), 4),
+                ]
+                _merge_box(boxes, norm, text, conf)
 
     # Check if any ambiguous region yields legible text under magnified crop; if not, keep flagged!
     confirmed_ambiguous: List[Dict[str, Any]] = []
@@ -304,13 +485,22 @@ def run_ocr_on_bgr(bgr: np.ndarray, detect_rotation: bool = True) -> OcrPageResu
         best_crop_text = ""
         if crop.size > 0:
             up = cv2.resize(crop, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
-            crop_res, _ = engine(up)
-            for item in crop_res or []:
-                t = (item[1] or "").strip()
-                c = float(item[2])
-                if c > best_crop_conf and _is_meaningful_text(t):
-                    best_crop_conf = c
-                    best_crop_text = t
+            if use_low_mem and rec_engine is not None:
+                res, _ = rec_engine([up])
+                for t_raw, c_raw in res or []:
+                    t = (t_raw or "").strip()
+                    c = float(c_raw)
+                    if c > best_crop_conf and _is_meaningful_text(t):
+                        best_crop_conf = c
+                        best_crop_text = t
+            else:
+                crop_res, _ = engine(up)
+                for item in crop_res or []:
+                    t = (item[1] or "").strip()
+                    c = float(item[2])
+                    if c > best_crop_conf and _is_meaningful_text(t):
+                        best_crop_conf = c
+                        best_crop_text = t
         if best_crop_conf >= 0.72 and len(best_crop_text) >= 4:
             if not any(_iou(amb, eb) > 0.45 for eb, _, _ in boxes):
                 boxes.append((amb, best_crop_text, best_crop_conf))
@@ -384,14 +574,18 @@ def run_ocr_on_bgr(bgr: np.ndarray, detect_rotation: bool = True) -> OcrPageResu
     ok, png_buf = cv2.imencode(".png", prep.upright_bgr)
     upright_png = png_buf.tobytes() if ok else b""
     avg_conf = round(sum(confs) / len(confs), 4) if confs else None
+    applied_rot = prep.applied_rotation_deg
+    deskew_ang = prep.deskew_angle_deg
+    del prep
+    gc.collect()
 
     return OcrPageResult(
         blocks=ocr_blocks,
         tables=tables,
         transcription_text="\n".join(lines_out),
         avg_confidence=avg_conf,
-        applied_rotation_deg=prep.applied_rotation_deg,
-        deskew_angle_deg=prep.deskew_angle_deg,
+        applied_rotation_deg=applied_rot,
+        deskew_angle_deg=deskew_ang,
         width=w,
         height=h,
         upright_png_bytes=upright_png,

@@ -24,6 +24,8 @@ services:
         value: /app/storage
       - key: EMBEDDED_WORKER
         value: "true"
+      - key: LOW_MEMORY_MODE
+        value: "true"
       - key: CORS_ORIGINS
         value: "*"
 
@@ -46,4 +48,4 @@ databases:
   - name: practice-desk-db
     plan: free
     databaseName: practicedesk
-    user: postgres
+    user: practicedesk_user

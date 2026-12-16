@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     worker_retry_base_seconds: int = 2
     worker_per_tenant_concurrency: int = 2
     embedded_worker: bool = False
+    low_memory_mode: bool = False
+    embedding_model: str = ""
     ocr_confidence_threshold: float = 0.62
 
     retrieval_config_version: str = "hybrid-bm25-bge-small-v1"
