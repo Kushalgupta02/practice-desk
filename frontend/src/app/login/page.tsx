@@ -6,29 +6,6 @@ import { useState } from "react";
 import { apiFetch, AuthResponse } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 
-const DEMO_ACCOUNTS = [
-  {
-    label: "Firm A Owner (Apex — All 3 clients)",
-    email: "owner.apex@practicedesk.demo",
-    pass: "DemoApex!2026",
-  },
-  {
-    label: "Firm A Accountant (Priya — Juniper & Cedar ONLY)",
-    email: "priya.apex@practicedesk.demo",
-    pass: "DemoApex!2026",
-  },
-  {
-    label: "Firm A Client User (Juniper Transit ONLY)",
-    email: "client.juniper@practicedesk.demo",
-    pass: "DemoApex!2026",
-  },
-  {
-    label: "Firm B Owner (Harborstone CPA — Isolated Tenant)",
-    email: "owner.harbor@practicedesk.demo",
-    pass: "DemoHarbor!2026",
-  },
-];
-
 export default function LoginPage() {
   const router = useRouter();
   const { setSessionFromAuth } = useAuth();
@@ -115,26 +92,6 @@ export default function LoginPage() {
               Create isolated firm account
             </Link>
           </p>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl shadow-sm p-4 space-y-2">
-          <p className="text-xs font-semibold text-slate-800">Demo Accounts (click to prefill)</p>
-          <div className="space-y-1.5">
-            {DEMO_ACCOUNTS.map((acc) => (
-              <button
-                key={acc.email}
-                type="button"
-                onClick={() => {
-                  setEmail(acc.email);
-                  setPassword(acc.pass);
-                }}
-                className="w-full text-left px-3 py-2 rounded-lg border border-slate-200 hover:bg-sky-50 hover:border-sky-300 transition-colors"
-              >
-                <div className="text-xs font-medium text-slate-900">{acc.label}</div>
-                <div className="text-[11px] font-mono text-slate-500">{acc.email}</div>
-              </button>
-            ))}
-          </div>
         </div>
       </div>
     </div>
