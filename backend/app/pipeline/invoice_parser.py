@@ -347,7 +347,7 @@ def _extract_invoice_data(doc_data: ExtractedDocumentData) -> Tuple[Optional[Par
                 elif "gstin" in low:
                     set_field("vendor_gstin", _extract_after_colon(line), pg.page_number, bbox, line, conf, method)
                 elif ":" not in line and bundle.vendor_name is None and len(line) > 2 and "branch" not in low:
-                    # Simple layout where vendor name follows SUPPLIER header directly (e.g. "Quartz Paper Co.")
+                    # Single-column layout where vendor name follows SUPPLIER header directly without colon
                     set_field("vendor_name", line, pg.page_number, bbox, line, conf, method)
             elif sec == "buyer":
                 if "name" in low and ":" in line:
@@ -366,7 +366,7 @@ def _extract_invoice_data(doc_data: ExtractedDocumentData) -> Tuple[Optional[Par
             if "manufacturer:" in low or "manufacturer :" in low:
                 set_field("manufacturer_name", _extract_after_colon(line), pg.page_number, bbox, line, conf, method)
 
-            # Handle merged OCR row like "Quartz Paper Co. Pine Studio" or "SUPPLIER BILL TO"
+            # Two-column layout where SUPPLIER and BILL TO share the header row
             if is_invoice_like and "supplier" in low and "bill to" in low:
                 # Next line(s) in OCR might have left=supplier, right=bill to via separate blocks
                 col_section["left"] = "supplier"

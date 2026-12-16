@@ -20,12 +20,17 @@ frontend/node_modules/
 frontend/.next/
 frontend/out/
 frontend/build/
+dist/
+build/
+coverage/
 npm-debug.log*
 
 # Local runtime storage & logs
 storage/
 data/
 logs/
+tmp/
+temp/
 *.log
 *.pid
 
