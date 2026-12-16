@@ -224,7 +224,13 @@ def seed_demo_data(import_fixtures: bool = False, fixtures_root: Optional[Path] 
 
         ingested = []
         if import_fixtures:
-            root = fixtures_root or Path(__file__).resolve().parents[2] / "fixtures" / "UBI_SDE_Dense_Demo_Fixtures"
+            here = Path(__file__).resolve()
+            candidates = [
+                here.parents[2] / "fixtures" / "UBI_SDE_Dense_Demo_Fixtures" if len(here.parents) > 2 else None,
+                here.parents[1] / "fixtures" / "UBI_SDE_Dense_Demo_Fixtures",
+                Path("/app/fixtures/UBI_SDE_Dense_Demo_Fixtures"),
+            ]
+            root = fixtures_root or next((c for c in candidates if c is not None and c.exists()), candidates[1])
             mapping = [
                 (firm_a.id, ws_juniper.id, apex_owner.id, root / "01_Juniper_Transit"),
                 (firm_a.id, ws_meridian.id, apex_owner.id, root / "02_Meridian_Venue_Works"),

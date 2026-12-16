@@ -7,7 +7,12 @@ from typing import List
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_HERE = Path(__file__).resolve()
+_PROJECT_ROOT = (
+    _HERE.parents[2]
+    if len(_HERE.parents) > 2 and (_HERE.parents[2] / "backend").exists()
+    else _HERE.parents[1]
+)
 _ROOT_ENV = _PROJECT_ROOT / ".env"
 
 

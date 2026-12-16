@@ -1,5 +1,5 @@
-# Single-container deployment image suitable for Hugging Face Spaces (Docker SDK, 16GB RAM free tier)
-# Runs Redis + FastAPI + Background Worker + Next.js behind Nginx on port 7860.
+# Single-container deployment image for Hugging Face Spaces (Docker SDK, 16GB RAM free tier)
+# Runs PostgreSQL + Redis + FastAPI + Background Worker + Next.js behind Nginx on port 7860.
 FROM node:22-bookworm-slim AS web_builder
 
 WORKDIR /web
@@ -19,6 +19,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libgl1 \
     libglib2.0-0 \
     libgomp1 \
+    postgresql \
+    postgresql-contrib \
     redis-server \
     nginx \
     curl \
@@ -28,6 +30,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY backend/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
+
+# Pre-warm ONNX models (RapidOCR + FastEmbed BAAI/bge-small-en-v1.5) into image layer
+RUN python -c "from rapidocr_onnxruntime import RapidOCR; RapidOCR(); from fastembed import TextEmbedding; TextEmbedding('BAAI/bge-small-en-v1.5')"
 
 COPY backend/app /app/app
 COPY fixtures /app/fixtures
