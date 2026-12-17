@@ -10,6 +10,30 @@
 
 ---
 
+## Live Application Screenshots
+
+Captured from the live Render deployment (`https://practice-desk-web.onrender.com`):
+
+### 1. Practice Dashboard & Workspace Summary
+![Practice Dashboard](docs/screenshots/01-practice-dashboard.jpg)
+
+### 2. Multi-Client Workspace Switcher (`Cedar`, `Juniper`, `Meridian`)
+![Client Workspaces](docs/screenshots/02-client-workspaces.jpg)
+
+### 3. Asynchronous Document Queue & Processing Status
+![Documents Pipeline](docs/screenshots/03-documents-pipeline.jpg)
+
+### 4. Hybrid Search, Middle-Page Retrieval & Source Bounding-Box Evidence Viewer
+![Hybrid Search and Evidence Viewer](docs/screenshots/04-hybrid-search-and-evidence-viewer.jpg)
+
+### 5. Practice RBAC Assignments & Live Redis/Pipeline Observability
+![Admin RBAC and System Observability](docs/screenshots/05-admin-rbac-and-observability.jpg)
+
+### 6. Self-Serve Isolated Practice Signup
+![Create Practice Account](docs/screenshots/06-create-practice-account.jpg)
+
+---
+
 ## Feature Highlights
 
 - **Strict Multi-Tenant Isolation (`firm_id` + `client_workspace_id`)**:

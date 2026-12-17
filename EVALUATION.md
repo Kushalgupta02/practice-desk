@@ -21,6 +21,19 @@ All checks below were executed against the live Practice Desk stack (FastAPI + R
 | EVAL-13 | Transient Retry + Cache Invalidation | `04_OCR_And_Recovery/03_scanned_invoice.png` with 1 simulated transient failure after cached miss | Auto-retry (`attempt=2`) -> `READY`; `index_version` bumps; stale cache invalidated (`MISS` -> `3,250.00`) | `attempt=2, before_hit=HIT, after=MISS, v=2->3` | PASS | Also detects `+10.00` discrepancy (`3,240` vs `3,250`), `'Recheck freight'`, and zig-zag scribble |
 | EVAL-14 | Client Switch & Same-Filename New-Bytes | Automated `pytest` (`test_client_switch_isolation_and_distinct_steel_answers`, `test_exact_byte_dedup_vs_same_filename_different_bytes`) | Cross-workspace chat session rejected (`403`); same filename + new bytes creates distinct document | `13/13 pytest cases PASS` | PASS | Verified deterministically in isolated test suite |
 
+## Live Application UI Verification Screenshots
+
+Screenshots captured from the live Render deployment demonstrating end-to-end working workflows are committed under [`docs/screenshots/`](docs/screenshots/):
+
+| View | File | Verified Behavior Shown |
+|---|---|---|
+| Practice Dashboard | [`01-practice-dashboard.jpg`](docs/screenshots/01-practice-dashboard.jpg) | Persistent tenant context banner (`Apex Accounting Partners` -> `Cedar Fulfilment`), index version (`v21`), READY/Processing/Failed counts |
+| Client Workspaces | [`02-client-workspaces.jpg`](docs/screenshots/02-client-workspaces.jpg) | Multi-client isolation cards (`Cedar`, `Juniper`, `Meridian`) with independent document counts and index versions |
+| Documents Pipeline | [`03-documents-pipeline.jpg`](docs/screenshots/03-documents-pipeline.jpg) | Batch upload controls, SHA-256 deduplication metadata, async pipeline stages, `Inspect` / `Retry` actions |
+| Hybrid Search & Evidence Viewer | [`04-hybrid-search-and-evidence-viewer.jpg`](docs/screenshots/04-hybrid-search-and-evidence-viewer.jpg) | Hybrid lexical/semantic scoring, `CACHE MISS · 433.53 ms`, page 13 Schedule C retrieval in the 24-page agreement, and bounding-box highlight over rendered page image |
+| Admin, RBAC & Observability | [`05-admin-rbac-and-observability.jpg`](docs/screenshots/05-admin-rbac-and-observability.jpg) | Role/workspace assignments (`owner`, `accountant`, `client_user`) alongside live Redis queue depths and `extraction_ms` / `indexing_ms` p95 metrics |
+| Isolated Firm Signup | [`06-create-practice-account.jpg`](docs/screenshots/06-create-practice-account.jpg) | Self-serve isolated practice creation preventing cross-firm overlap |
+
 ## Reproducing Locally
 
 ```bash
